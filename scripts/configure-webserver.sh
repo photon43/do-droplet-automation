@@ -1,9 +1,15 @@
 #!/bin/bash
 
-# Configure Web Server for Large Database Imports v2.0
+# Configure Web Server for Large Database Imports v2.1
 # Sets PHP, Apache, Nginx, and MySQL timeouts and limits
 # Run after HestiaCP installation
 # Usage: ./configure-webserver.sh
+#
+# v2.1 Changes:
+# - Makes PHP 8.3 (fleet standard) the server default before tuning.
+#   Current HestiaCP installs PHP 8.5 as its default; without this step the
+#   script would tune 8.5 and later scripts (which expect php8.3-fpm) would fail.
+#   Other installed PHP versions are left in place.
 
 # DO NOT exit on errors - we handle them individually
 set +e
@@ -28,14 +34,34 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Web Server Configuration Script v2.0${NC}"
+log_print "${GREEN}  Web Server Configuration Script v2.1${NC}"
 log_print "${GREEN}  (For large database imports)${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
 log_print "Log file: $LOGFILE"
 log_print ""
 
-# Step 0: Detect PHP version
+# Step 0a: Make PHP 8.3 (fleet standard) the server default
+STANDARD_PHP="8.3"
+HBIN="/usr/local/hestia/bin"
+log_print "${YELLOW}[0/6] Ensuring PHP $STANDARD_PHP is installed and the default...${NC}"
+if [ ! -d "/etc/php/$STANDARD_PHP/fpm" ]; then
+    log_print "  → Installing PHP $STANDARD_PHP via HestiaCP..."
+    "$HBIN/v-add-web-php" "$STANDARD_PHP" >> "$LOGFILE" 2>&1
+fi
+CURRENT_PHP=$(php -r "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;" 2>/dev/null)
+if [ "$CURRENT_PHP" != "$STANDARD_PHP" ]; then
+    log_print "  → Default PHP is $CURRENT_PHP, switching to $STANDARD_PHP..."
+    "$HBIN/v-change-sys-php" "$STANDARD_PHP" >> "$LOGFILE" 2>&1
+fi
+CURRENT_PHP=$(php -r "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;" 2>/dev/null)
+if [ "$CURRENT_PHP" != "$STANDARD_PHP" ] || ! systemctl is-active --quiet "php${STANDARD_PHP}-fpm"; then
+    log_print "${RED}✗ Could not make PHP $STANDARD_PHP the default (CLI reports: ${CURRENT_PHP:-none}). Stopping.${NC}"
+    exit 1
+fi
+log_print "${GREEN}✓ PHP $STANDARD_PHP is the default and php${STANDARD_PHP}-fpm is running${NC}"
+
+# Step 0b: Detect PHP version
 log_print "${YELLOW}[0/6] Detecting installed PHP version...${NC}"
 PHP_VERSION=$(php -r "echo PHP_MAJOR_VERSION.'.'.PHP_MINOR_VERSION;" 2>/dev/null)
 

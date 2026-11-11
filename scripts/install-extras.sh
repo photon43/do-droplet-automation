@@ -1,9 +1,16 @@
 #!/bin/bash
 
-# Install Additional Software v2.0
+# Install Additional Software v2.1
 # Installs: htop, PHP 7.4, WP-CLI, Redis
 # Run after HestiaCP installation and cleanup
 # Usage: ./install-extras.sh
+#
+# v2.1 Changes:
+# - Writes /etc/php/<ver>/fpm/conf.d/99-php2shell.ini (session.upload_progress
+#   off) for EVERY installed PHP version, after 7.4 is added. Fleet mitigation for
+#   CVE-2026-109619 / CVE-2026-115560; keep it even after PHP ships fixes.
+# - Removed the --allow-root usage hints. Run WP-CLI as the site owner:
+#   sudo -u <owner> wp ... --path=<docroot>
 
 # DO NOT exit on errors - we handle them individually
 set +e
@@ -28,7 +35,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Install Additional Software v2.0${NC}"
+log_print "${GREEN}  Install Additional Software v2.1${NC}"
 log_print "${GREEN}  (htop + PHP 7.4 + WP-CLI + Redis)${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
@@ -36,7 +43,7 @@ log_print "Log file: $LOGFILE"
 log_print ""
 
 # Step 0: Update package lists
-log_print "${YELLOW}[0/8] Updating package lists...${NC}"
+log_print "${YELLOW}[0/9] Updating package lists...${NC}"
 apt-get update -y >> "$LOGFILE" 2>&1
 if [ $? -ne 0 ]; then
     log_print "${RED}✗ Failed to update package lists${NC}"
@@ -45,7 +52,7 @@ fi
 log_print "${GREEN}✓ Package lists updated${NC}"
 
 # Step 1: Install htop
-log_print "${YELLOW}[1/8] Installing htop...${NC}"
+log_print "${YELLOW}[1/9] Installing htop...${NC}"
 apt-get install -y htop >> "$LOGFILE" 2>&1
 if [ $? -eq 0 ]; then
     log_print "${GREEN}✓ htop installed successfully${NC}"
@@ -55,7 +62,7 @@ else
 fi
 
 # Step 2: Install PHP 7.4
-log_print "${YELLOW}[2/8] Installing PHP 7.4 and extensions...${NC}"
+log_print "${YELLOW}[2/9] Installing PHP 7.4 and extensions...${NC}"
 log_print "  → This may take a few minutes..."
 
 apt-get install -y \
@@ -78,7 +85,7 @@ else
 fi
 
 # Step 3: Enable and start PHP 7.4-FPM
-log_print "${YELLOW}[3/8] Enabling and starting PHP 7.4-FPM...${NC}"
+log_print "${YELLOW}[3/9] Enabling and starting PHP 7.4-FPM...${NC}"
 
 systemctl enable php7.4-fpm >> "$LOGFILE" 2>&1
 if [ $? -eq 0 ]; then
@@ -106,7 +113,7 @@ else
 fi
 
 # Step 4: Register PHP 7.4 with HestiaCP
-log_print "${YELLOW}[4/8] Registering PHP 7.4 with HestiaCP...${NC}"
+log_print "${YELLOW}[4/9] Registering PHP 7.4 with HestiaCP...${NC}"
 
 # Check if HestiaCP command exists
 if ! command -v v-add-web-php &> /dev/null; then
@@ -122,7 +129,7 @@ else
 fi
 
 # Step 5: Install WP-CLI
-log_print "${YELLOW}[5/8] Installing WP-CLI...${NC}"
+log_print "${YELLOW}[5/9] Installing WP-CLI...${NC}"
 
 curl -sO https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar >> "$LOGFILE" 2>&1
 if [ $? -ne 0 ]; then
@@ -143,7 +150,7 @@ else
 fi
 
 # Step 6: Install Redis server and PHP extensions
-log_print "${YELLOW}[6/8] Installing Redis server and PHP extensions...${NC}"
+log_print "${YELLOW}[6/9] Installing Redis server and PHP extensions...${NC}"
 
 apt-get install -y redis-server php8.3-redis php7.4-redis >> "$LOGFILE" 2>&1
 if [ $? -eq 0 ]; then
@@ -154,7 +161,7 @@ else
 fi
 
 # Step 7: Configure Redis
-log_print "${YELLOW}[7/8] Configuring Redis (512MB memory, LRU eviction)...${NC}"
+log_print "${YELLOW}[7/9] Configuring Redis (512MB memory, LRU eviction)...${NC}"
 
 # Set maxmemory to 512mb
 sed -i 's/^# maxmemory <bytes>/maxmemory 512mb/' /etc/redis/redis.conf
@@ -169,7 +176,7 @@ grep -q "^maxmemory-policy " /etc/redis/redis.conf || echo "maxmemory-policy all
 log_print "${GREEN}✓ Redis configured${NC}"
 
 # Step 8: Enable and start Redis, restart PHP-FPM
-log_print "${YELLOW}[8/8] Starting Redis and restarting PHP-FPM...${NC}"
+log_print "${YELLOW}[8/9] Starting Redis and restarting PHP-FPM...${NC}"
 
 systemctl enable redis-server >> "$LOGFILE" 2>&1
 systemctl restart redis-server >> "$LOGFILE" 2>&1
@@ -203,10 +210,29 @@ else
     exit 1
 fi
 
+# Step 9: session.upload_progress off for every installed PHP version
+log_print "${YELLOW}[9/9] Disabling session.upload_progress for every PHP version...${NC}"
+UP_FAIL=0
+for FPM_DIR in /etc/php/*/fpm; do
+    V=$(basename "$(dirname "$FPM_DIR")")
+    echo "session.upload_progress.enabled = 0" > "$FPM_DIR/conf.d/99-php2shell.ini"
+    systemctl restart "php${V}-fpm" >> "$LOGFILE" 2>&1
+    if "php-fpm${V}" -i 2>/dev/null | grep -q 'session.upload_progress.enabled => Off'; then
+        log_print "${GREEN}  ✓ PHP $V: upload_progress Off${NC}"
+    else
+        log_print "${RED}  ✗ PHP $V: upload_progress NOT confirmed Off${NC}"
+        UP_FAIL=1
+    fi
+done
+if [ $UP_FAIL -ne 0 ]; then
+    log_print "${RED}✗ upload_progress mitigation incomplete${NC}"
+    exit 1
+fi
+
 # Final summary
 log_print ""
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Installation Complete! v2.0${NC}"
+log_print "${GREEN}  Installation Complete! v2.1${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
 log_print "Software installed:"
@@ -222,7 +248,7 @@ log_print "  ✓ Registered with HestiaCP"
 log_print ""
 log_print "WP-CLI status:"
 log_print "  ✓ Installed at /usr/local/bin/wp"
-log_print "  ✓ Usage: wp [command] --allow-root"
+log_print "  ✓ Usage: sudo -u <site owner> wp [command] --path=<docroot>  (never --allow-root)"
 log_print ""
 log_print "Redis status:"
 log_print "  ✓ Server running on 127.0.0.1:6379"
@@ -230,9 +256,12 @@ log_print "  ✓ Memory limit: 512MB"
 log_print "  ✓ Eviction policy: allkeys-lru"
 log_print "  ✓ PHP extensions loaded for 8.3 and 7.4"
 log_print ""
+log_print "PHP hardening:"
+log_print "  ✓ session.upload_progress Off for every installed PHP version (99-php2shell.ini)"
+log_print ""
 log_print "Next steps:"
 log_print "  1. Verify services: systemctl status php7.4-fpm php8.3-fpm redis-server"
-log_print "  2. Test WP-CLI: wp --info --allow-root"
+log_print "  2. WP-CLI: run as the site owner (see above)"
 log_print "  3. Test Redis: redis-cli ping"
 log_print "  4. Reload HestiaCP admin panel in browser"
 log_print "  5. For WordPress Redis caching, install Redis Object Cache plugin per site"

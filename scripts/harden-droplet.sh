@@ -1,9 +1,14 @@
 #!/bin/bash
 
-# DigitalOcean Droplet Security Hardening Script v2.1
+# DigitalOcean Droplet Security Hardening Script v2.2
 # Non-interactive version - no prompts, completely automated
 # Run as root on fresh Ubuntu 22.04 or 24.04 LTS droplet
 # Usage: ./harden-droplet.sh
+#
+# v2.2 Changes:
+# - dist-upgrade instead of upgrade, so the newest kernel installs on day one
+#   (apt upgrade holds back kernel meta-packages that pull in new packages)
+# - Dirty Frag modules (esp4, esp6, rxrpc) blocked in /etc/modprobe.d/dirtyfrag.conf
 #
 # v2.1 Changes:
 # - Fixed UMASK from 027 to 022 for HestiaCP compatibility
@@ -32,7 +37,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Droplet Security Hardening Script v2.1${NC}"
+log_print "${GREEN}  Droplet Security Hardening Script v2.2${NC}"
 log_print "${GREEN}  (Non-interactive version)${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
@@ -56,7 +61,7 @@ if [ $? -ne 0 ]; then
 fi
 
 log_print "${YELLOW}[1/19] Upgrading system packages...${NC}"
-apt-get upgrade -y -o Dpkg::Options::="--force-confnew" >> "$LOGFILE" 2>&1
+apt-get dist-upgrade -y -o Dpkg::Options::="--force-confnew" >> "$LOGFILE" 2>&1
 # Don't fail on upgrade errors - postfix preconfiguration may fail, but we don't need it
 log_print "${GREEN}✓ System updated and upgraded${NC}"
 
@@ -75,7 +80,13 @@ install sctp /bin/true
 install rds /bin/true
 install tipc /bin/true
 EOF
-log_print "${GREEN}✓ Unused network protocols disabled${NC}"
+# Dirty Frag (CVE-2026-43284 / CVE-2026-43500): defense in depth on top of the fixed kernel
+cat > /etc/modprobe.d/dirtyfrag.conf << 'EOF'
+install esp4 /bin/false
+install esp6 /bin/false
+install rxrpc /bin/false
+EOF
+log_print "${GREEN}✓ Unused network protocols disabled (plus Dirty Frag modules)${NC}"
 
 # Step 4: Install automatic security updates
 log_print "${YELLOW}[4/19] Installing automatic security updates...${NC}"

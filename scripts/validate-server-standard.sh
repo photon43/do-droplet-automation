@@ -1,9 +1,16 @@
 #!/bin/bash
 
-# Server Standard Validation Script v4.9
+# Server Standard Validation Script v5.0
 # Validates FUNCTIONAL compliance with v2.1 baseline standard
 # Checks actual system state for ALL arsenal scripts
 # Usage: ./validate-server-standard.sh
+#
+# v5.0 Changes:
+# - PHP check: default PHP must be 8.3.x at or above 8.3.36 (php2shell fix);
+#   was an exact match on 8.3.27 that warned on every patched box. Now a counted check.
+# - Added: Dirty Frag modprobe block present (esp4, esp6, rxrpc), matches harden-droplet.sh v2.2
+# - Added: session.upload_progress Off for every installed PHP-FPM version
+#   (99-php2shell.ini), matches install-extras.sh v2.1
 #
 # v4.9 Changes:
 # - Added: MAIL_SYSTEM disabled, IMAP_SYSTEM disabled, no SMTP/IMAP/POP3 firewall rules (3 checks)
@@ -266,6 +273,10 @@ else
     check_result "Protocol blacklist configured" "yes" "no" "exact"
 fi
 
+# Check Dirty Frag modprobe block (esp4, esp6, rxrpc)
+DF_COUNT=$(grep -cE "^install (esp4|esp6|rxrpc) /bin/false" /etc/modprobe.d/dirtyfrag.conf 2>/dev/null)
+check_result "Dirty Frag modules blocked" "3" "${DF_COUNT:-0}" "exact"
+
 # Check UMASK 022 (CRITICAL for HestiaCP file manager compatibility)
 if [ -f /etc/login.defs ]; then
     UMASK_VAL=$(grep "^UMASK" /etc/login.defs 2>/dev/null | awk '{print $2}')
@@ -355,20 +366,36 @@ fi
 print_header "8. PHP VERSION"
 
 if command -v php &> /dev/null; then
-    PHP_VERSION=$(php -v 2>/dev/null | head -1 | grep -o "8\.3\.[0-9]*")
-    PHP_EXPECTED="8.3.27"
-
-    if [ "$PHP_VERSION" = "$PHP_EXPECTED" ]; then
-        check_result "PHP version" "$PHP_EXPECTED" "$PHP_VERSION" "exact"
+    PHP_VERSION=$(php -r 'echo PHP_VERSION;' 2>/dev/null)
+    PHP_MIN="8.3.36"
+    if [ "${PHP_VERSION%.*}" = "8.3" ] && [ "$(printf '%s\n%s\n' "$PHP_MIN" "$PHP_VERSION" | sort -V | head -1)" = "$PHP_MIN" ]; then
+        check_result "Default PHP 8.3 at or above $PHP_MIN" "$PHP_VERSION" "$PHP_VERSION" "exact"
     else
-        echo -e "${YELLOW}⚠️  PHP version: $PHP_VERSION (expected $PHP_EXPECTED)${NC}"
-        echo -e "${YELLOW}    This may be acceptable if server was deployed before PHP update${NC}"
-        ((WARNINGS++))
+        check_result "Default PHP 8.3 at or above $PHP_MIN" "8.3.x >= $PHP_MIN" "${PHP_VERSION:-none}" "exact"
     fi
 else
     echo -e "${RED}❌ PHP not found${NC}"
     ((FAILED++))
 fi
+
+# ============================================
+# SECTION 8.5: PHP HARDENING (install-extras.sh)
+# ============================================
+print_header "8.5. PHP HARDENING (install-extras.sh)"
+
+UP_TOTAL=0
+UP_OFF=0
+for FPM_DIR in /etc/php/*/fpm; do
+    [ -d "$FPM_DIR" ] || continue
+    V=$(basename "$(dirname "$FPM_DIR")")
+    UP_TOTAL=$((UP_TOTAL + 1))
+    if "php-fpm${V}" -i 2>/dev/null | grep -q 'session.upload_progress.enabled => Off'; then
+        UP_OFF=$((UP_OFF + 1))
+    else
+        echo -e "${RED}   PHP $V: session.upload_progress is ON${NC}"
+    fi
+done
+check_result "session.upload_progress Off (all $UP_TOTAL PHP-FPM versions)" "$UP_TOTAL" "$UP_OFF" "exact"
 
 # ============================================
 # SECTION 9: ORPHANED CONFIGURATION FILES

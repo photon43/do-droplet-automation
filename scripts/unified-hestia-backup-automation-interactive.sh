@@ -1,11 +1,15 @@
 #!/bin/bash
 
-# Unified HestiaCP Backup Automation v2.2
+# Unified HestiaCP Backup Automation v2.3
 # Automated backup and cleanup with S3/Rclone and Brevo email notifications
 # Automatically fixes HestiaCP config to prevent retention issues
 # Installs HestiaCP package hook to auto-fix new users (BACKUPS='10')
 # Run after HestiaCP installation and Rclone configuration
 # Usage: ./unified-hestia-backup-automation-interactive.sh [backup|cleanup]
+#
+# v2.3 Changes:
+# - Setup's printed next steps use the script's absolute path (cron cannot run ./)
+#   and a one-shot crontab command instead of crontab -e
 
 # DO NOT exit on errors - we handle them individually
 set +e
@@ -166,7 +170,7 @@ setup_interactive() {
   mkdir -p "/var/log/hestia"
 
   log_print "${GREEN}================================================${NC}"
-  log_print "${GREEN}  HestiaCP Backup Automation Setup v2.2${NC}"
+  log_print "${GREEN}  HestiaCP Backup Automation Setup v2.3${NC}"
   log_print "${GREEN}================================================${NC}"
   log_print ""
 
@@ -206,15 +210,15 @@ EOF
   log_print "  1. Disable HestiaCP's built-in backup cron:"
   log_print "     sed -i 's|10 05 \* \* \* sudo /usr/local/hestia/bin/v-backup-users|#10 05 \* \* \* sudo /usr/local/hestia/bin/v-backup-users|' /var/spool/cron/crontabs/hestiaweb"
   log_print ""
-  log_print "  2. Test backup: $0 backup"
-  log_print "  3. Test cleanup: $0 cleanup"
+  SELF=$(readlink -f "$0")
+  log_print "  2. Test backup: $SELF backup"
+  log_print "  3. Test cleanup: $SELF cleanup"
   log_print ""
-  log_print "  4. Add to crontab (Saturday only at 7 AM / 10 AM UTC):"
-  log_print "     crontab -e"
-  log_print ""
-  log_print "     Add these lines:"
-  log_print "     0 7 * * 6 $0 backup >> /var/log/hestia/backup-automation.log 2>&1"
-  log_print "     0 10 * * 6 $0 cleanup >> /var/log/hestia/cleanup-automation.log 2>&1"
+  log_print "  4. Install the cron jobs (Saturday 7 AM / 10 AM UTC), no editor needed:"
+  log_print "     S=$SELF"
+  log_print "     L=/var/log/hestia"
+  log_print '     (crontab -l 2>/dev/null; echo "0 7 * * 6 $S backup >> $L/backup-automation.log 2>&1"; echo "0 10 * * 6 $S cleanup >> $L/cleanup-automation.log 2>&1") | crontab -'
+  log_print "     crontab -l"
   log_print ""
 }
 
@@ -285,7 +289,7 @@ send_backup_email() {
   local payload=$(cat <<'PAYLOAD'
 {
   "sender": {
-    "name": "Backup Automation v2.2",
+    "name": "Backup Automation v2.3",
     "email": "X_FROM_EMAIL"
   },
   "to": [{
@@ -364,7 +368,7 @@ send_cleanup_email() {
   local payload=$(cat <<'PAYLOAD'
 {
   "sender": {
-    "name": "Backup Cleanup v2.2",
+    "name": "Backup Cleanup v2.3",
     "email": "X_FROM_EMAIL"
   },
   "to": [{
@@ -397,7 +401,7 @@ PAYLOAD
 
 run_backup() {
   log_backup "=========================================="
-  log_backup "Starting automated backup cycle (v2.2)"
+  log_backup "Starting automated backup cycle (v2.3)"
   log_backup "=========================================="
 
   TOTAL_USERS=0
@@ -426,7 +430,7 @@ run_backup() {
 
 run_cleanup() {
   log_cleanup "=========================================="
-  log_cleanup "Starting backup cleanup cycle (v2.2)"
+  log_cleanup "Starting backup cleanup cycle (v2.3)"
   log_cleanup "=========================================="
 
   TOTAL_DELETED=0
