@@ -1,9 +1,19 @@
 #!/bin/bash
 
-# Post-HestiaCP Cleanup Script v1.9
-# Removes unnecessary mail services and build tools
+# Post-HestiaCP Cleanup Script v2.0
+# Removes unnecessary mail services, Bind and build tools
 # Run as root after HestiaCP installation
 # Usage: ./hestia-cleanup.sh
+#
+# v2.0 Changes:
+# - The runbook now installs HestiaCP without Bind, mail and FTP; the mail/FTP
+#   steps below still run and are harmless when the packages were never installed
+# - Removes Bind (bind9) if it is installed anyway: deletes HestiaCP DNS zones while
+#   DNS_SYSTEM is still set (v-delete-dns-domain refuses otherwise), purges bind9,
+#   clears DNS_SYSTEM, deletes the port-53 firewall rules one at a time by lookup
+#   (HestiaCP renumbers rules after each delete), rebuilds the firewall
+# - Build tool removal no longer names gcc-13/cpp-13: purges whatever gcc/cpp
+#   version is installed (Ubuntu 26.04 ships a newer one)
 #
 # v1.9 Changes:
 # - Sets MAIL_SYSTEM='' and IMAP_SYSTEM='' (left set, the daily Let's Encrypt cron tried to restart masked dovecot: Error 20)
@@ -63,7 +73,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Post-HestiaCP Cleanup Script v1.9${NC}"
+log_print "${GREEN}  Post-HestiaCP Cleanup Script v2.0${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
 log_print "Log file: $LOGFILE"
@@ -176,6 +186,31 @@ else
     log_print "${YELLOW}⚠ FTP disable may be incomplete - verify manually${NC}"
 fi
 
+# Step 6.45: Remove Bind (DNS is Cloudflare's; systemd-resolved handles lookups)
+log_print "${YELLOW}[6.45/10] Removing Bind (bind9) if installed...${NC}"
+HBIN=/usr/local/hestia/bin
+if dpkg-query -W -f='${Status}' bind9 2>/dev/null | grep -q 'install ok installed'; then
+    for U in $($HBIN/v-list-users plain | cut -f1); do
+        for D in $($HBIN/v-list-dns-domains "$U" plain | cut -f1); do
+            $HBIN/v-delete-dns-domain "$U" "$D" no >> "$LOGFILE" 2>&1
+        done
+    done
+    systemctl stop named 2>/dev/null || true
+    apt-get purge -y bind9 >> "$LOGFILE" 2>&1
+fi
+if grep -q "^DNS_SYSTEM='..*'" /usr/local/hestia/conf/hestia.conf; then
+    $HBIN/v-change-sys-config-value DNS_SYSTEM '' >> "$LOGFILE" 2>&1
+fi
+while DNS_RULE=$($HBIN/v-list-firewall plain | awk -F'\t' '$4=="53" && $6=="DNS" {print $1; exit}'); [ -n "$DNS_RULE" ]; do
+    $HBIN/v-delete-firewall-rule "$DNS_RULE" >> "$LOGFILE" 2>&1 || break
+done
+$HBIN/v-update-firewall >> "$LOGFILE" 2>&1
+if ! dpkg-query -W -f='${Status}' bind9 2>/dev/null | grep -q 'install ok installed' && grep -q "^DNS_SYSTEM=''" /usr/local/hestia/conf/hestia.conf && [ -z "$($HBIN/v-list-firewall plain | awk -F'\t' '$4=="53" && $6=="DNS"')" ]; then
+    log_print "${GREEN}✓ Bind not installed, DNS_SYSTEM cleared, no port-53 firewall rules${NC}"
+else
+    log_print "${YELLOW}⚠ Bind removal may be incomplete - verify manually${NC}"
+fi
+
 # Step 6.5: Fix fail2ban configuration (disable mail/FTP jails)
 log_print "${YELLOW}[6.5/10] Fixing fail2ban configuration...${NC}"
 if [ -f /etc/fail2ban/jail.local ]; then
@@ -215,8 +250,8 @@ fi
 
 # Step 7: Remove build tools (gcc, make) - no longer needed
 log_print "${YELLOW}[7/10] Removing build tools (gcc, make)...${NC}"
-apt-get purge -y gcc gcc-13 gcc-13-x86-64-linux-gnu gcc-x86-64-linux-gnu make >> "$LOGFILE" 2>&1
-apt-get purge -y libgcc-13-dev cpp-13 cpp-13-x86-64-linux-gnu >> "$LOGFILE" 2>&1
+BUILD_PKGS=$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null | awk '$NF=="installed" {print $1}' | grep -E '^(gcc|make|gcc-x86-64-linux-gnu|gcc-[0-9]+|gcc-[0-9]+-x86-64-linux-gnu|cpp-[0-9]+|cpp-[0-9]+-x86-64-linux-gnu|libgcc-[0-9]+-dev)$')
+apt-get purge -y $BUILD_PKGS >> "$LOGFILE" 2>&1
 if [ $? -eq 0 ]; then
     log_print "${GREEN}✓ Build tools removed${NC}"
 else
@@ -284,6 +319,7 @@ log_print "  ✓ Dovecot - IMAP/POP3 server (not needed)"
 log_print "  ✓ SpamAssassin - Spam filtering (not needed)"
 log_print "  ✓ Roundcube - Webmail interface (not needed)"
 log_print "  ✓ vsftpd - FTP server masked (SFTP over SSH instead)"
+log_print "  ✓ Bind - DNS server (DNS is at Cloudflare)"
 log_print "  ✓ gcc/make - Build tools (not needed)"
 log_print ""
 log_print "Cleanup actions:"

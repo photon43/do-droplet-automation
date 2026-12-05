@@ -1,9 +1,26 @@
 #!/bin/bash
 
-# Server Standard Validation Script v5.0
+# Server Standard Validation Script v6.0
 # Validates FUNCTIONAL compliance with v2.1 baseline standard
 # Checks actual system state for ALL arsenal scripts
 # Usage: ./validate-server-standard.sh
+#
+# v6.0 Changes (Ubuntu 26.04 build):
+# - Mail/FTP "masked" checks also pass when the service was never installed
+#   (the runbook installs HestiaCP without exim, dovecot and vsftpd)
+# - Build tools check is version-agnostic (was gcc-13/cpp-13 only)
+# - Added: Bind removed (bind9 not installed, DNS_SYSTEM empty, only systemd-resolved
+#   on port 53, no port-53 firewall rule). Matches hestia-cleanup.sh v2.0
+# - Added: no password expiry (PASS_MAX_DAYS 99999, no account with a max age).
+#   Matches harden-droplet.sh v2.3
+# - Added: no PHP 7 packages; the PHP 7.4 "installed" pass is gone. Matches install-extras.sh v3.0
+# - Added: Apache ProtectHome=no. Matches configure-webserver.sh v2.2
+# - Added: HestiaCP panel login off for every non-admin user; mail command installed
+#   (Brevo); chkrootkit baseline set. Matches unified backup script v2.4
+# - Added: post-quantum SSH (sshd offers mlkem768x25519-sha256) and HTTPS
+#   (port 443 negotiates X25519MLKEM768)
+# - Backup log check reads the rotated log (.1) when the current one is empty
+#   (HestiaCP rotates /var/log/hestia/*.log monthly)
 #
 # v5.0 Changes:
 # - PHP check: default PHP must be 8.3.x at or above 8.3.36 (php2shell fix);
@@ -121,6 +138,14 @@ check_result() {
     if [ "$test_type" = "warning" ]; then
         echo -e "${YELLOW}⚠️  $test_name: $actual${NC}"
         ((WARNINGS++))
+    elif [ "$test_type" = "exact_prefix" ]; then
+        if [ "${actual%% *}" = "$expected" ]; then
+            echo -e "${GREEN}✅ $test_name: $actual${NC}"
+            ((PASSED++))
+        else
+            echo -e "${RED}❌ $test_name: Expected '$expected', Got '$actual'${NC}"
+            ((FAILED++))
+        fi
     elif [ "$test_type" = "exact" ]; then
         if [ "$actual" = "$expected" ]; then
             echo -e "${GREEN}✅ $test_name: $actual${NC}"
@@ -171,14 +196,14 @@ fi
 # ============================================
 print_header "2. MAIL SERVICES MASKED"
 
-DOVECOT_MASKED=$(systemctl status dovecot 2>&1 | grep -c "masked")
-check_result "Dovecot masked" "1" "$DOVECOT_MASKED" "min"
-
-EXIM_MASKED=$(systemctl status exim4 2>&1 | grep -c "masked")
-check_result "Exim4 masked" "1" "$EXIM_MASKED" "min"
-
-VSFTPD_MASKED=$(systemctl status vsftpd 2>&1 | grep -c "masked")
-check_result "vsftpd masked" "1" "$VSFTPD_MASKED" "min"
+# Pass when the unit is masked or was never installed
+for SVC in dovecot exim4 vsftpd; do
+    LS=$(systemctl show -p LoadState --value "$SVC" 2>/dev/null)
+    case "$LS" in
+        masked|not-found) check_result "$SVC masked or not installed" "yes" "yes ($LS)" "exact_prefix" ;;
+        *) check_result "$SVC masked or not installed" "yes" "no ($LS)" "exact_prefix" ;;
+    esac
+done
 
 FTP_LISTENING=$(ss -tln 2>/dev/null | grep -c ':21 ')
 check_result "Nothing listening on port 21" "0" "$FTP_LISTENING" "exact"
@@ -220,13 +245,31 @@ fi
 # ============================================
 print_header "4. BUILD TOOLS REMOVAL"
 
-BUILD_TOOLS=$(dpkg -l 2>/dev/null | grep -E "^ii" | grep -E "gcc-13|gcc.*-dev|cpp-13" | wc -l)
+BUILD_RE='^(gcc|make|gcc-x86-64-linux-gnu|gcc-[0-9]+|gcc-[0-9]+-x86-64-linux-gnu|cpp-[0-9]+|cpp-[0-9]+-x86-64-linux-gnu|libgcc-[0-9]+-dev)$'
+BUILD_LIST=$(dpkg-query -W -f='${Package} ${Status}\n' 2>/dev/null | awk '$NF=="installed" {print $1}' | grep -E "$BUILD_RE")
+BUILD_TOOLS=$(echo -n "$BUILD_LIST" | grep -c .)
 check_result "Build tools removed" "0" "$BUILD_TOOLS" "exact"
 
 if [ $BUILD_TOOLS -gt 0 ]; then
-    echo -e "${YELLOW}Found build tools:${NC}"
-    dpkg -l 2>/dev/null | grep -E "^ii" | grep -E "gcc-13|gcc.*-dev|cpp-13"
+    echo -e "${YELLOW}Found build tools:${NC} $(echo $BUILD_LIST)"
 fi
+
+# ============================================
+# SECTION 4.5: BIND REMOVED (hestia-cleanup.sh)
+# ============================================
+print_header "4.5. BIND REMOVED (hestia-cleanup.sh)"
+
+if dpkg-query -W -f='${Status}' bind9 2>/dev/null | grep -q 'install ok installed'; then
+    check_result "bind9 not installed" "yes" "no" "exact"
+else
+    check_result "bind9 not installed" "yes" "yes" "exact"
+fi
+DNS_SYS=$(grep "^DNS_SYSTEM=" /usr/local/hestia/conf/hestia.conf 2>/dev/null | cut -d"'" -f2)
+check_result "DNS_SYSTEM empty" "''" "'$DNS_SYS'" "exact"
+P53=$(ss -lntupH 2>/dev/null | awk '$5 ~ /:53$/' | grep -o '"[^"]*"' | tr -d '"' | sort -u | tr '\n' ' ' | sed 's/ $//')
+check_result "Only systemd-resolved on port 53" "systemd-resolve" "${P53:-nothing}" "exact"
+FW53=$(/usr/local/hestia/bin/v-list-firewall plain 2>/dev/null | awk -F'\t' '$4=="53"' | wc -l)
+check_result "No port-53 firewall rules" "0" "$FW53" "exact"
 
 # ============================================
 # SECTION 5: PASSWORD POLICIES
@@ -291,6 +334,13 @@ else
     echo -e "${RED}❌ /etc/login.defs not found${NC}"
     ((FAILED++))
 fi
+
+# No password expiry: an expiry is inherited by hestiaweb and breaks the panel when it lapses
+PMD=$(awk '/^PASS_MAX_DAYS/ {print $2}' /etc/login.defs 2>/dev/null)
+check_result "PASS_MAX_DAYS (no expiry)" "99999" "${PMD:-unset}" "exact"
+AGING=$(awk -F: '$5 != "" && $5 < 99999 {print $1}' /etc/shadow 2>/dev/null)
+check_result "Accounts with a password max age" "0" "$(echo -n "$AGING" | grep -c .)" "exact"
+[ -n "$AGING" ] && echo -e "${YELLOW}  Aging accounts: $(echo $AGING)  (fix: chage -M -1 <user>)${NC}"
 
 # ============================================
 # SECTION 6: ACTUAL USER BACKUP QUOTAS
@@ -377,6 +427,9 @@ else
     echo -e "${RED}❌ PHP not found${NC}"
     ((FAILED++))
 fi
+
+PHP7_PKGS=$(dpkg-query -W -f='${Package} ${Status}\n' 'php7*' 2>/dev/null | awk '$NF=="installed"' | wc -l)
+check_result "No PHP 7 packages" "0" "$PHP7_PKGS" "exact"
 
 # ============================================
 # SECTION 8.5: PHP HARDENING (install-extras.sh)
@@ -472,6 +525,15 @@ fi
 
 BACKUP_LOG="/var/log/hestia/backup-automation.log"
 CLEANUP_LOG="/var/log/hestia/cleanup-automation.log"
+
+# HestiaCP rotates /var/log/hestia/*.log monthly; read the rotated log when the current one is empty
+if [ ! -s "$BACKUP_LOG" ] && [ -s "$BACKUP_LOG.1" ]; then
+    echo -e "${BLUE}  Current backup log empty since rotation; reading $BACKUP_LOG.1${NC}"
+    BACKUP_LOG="$BACKUP_LOG.1"
+fi
+if [ ! -s "$CLEANUP_LOG" ] && [ -s "$CLEANUP_LOG.1" ]; then
+    CLEANUP_LOG="$CLEANUP_LOG.1"
+fi
 
 # Check 1: Backup log exists and has content
 if [ -f "$BACKUP_LOG" ]; then
@@ -818,6 +880,9 @@ else
     ((WARNINGS++))
 fi
 
+# Sury's apache2 ships ProtectHome=read-only; sites live under /home
+check_result "Apache ProtectHome" "no" "$(systemctl show apache2 -p ProtectHome --value 2>/dev/null)" "exact"
+
 # ============================================
 # SECTION 18: MYSQL CONFIGURATION (configure-webserver.sh)
 # ============================================
@@ -862,13 +927,54 @@ else
     ((WARNINGS++))
 fi
 
-# Check PHP 7.4 (optional - may not be on all servers)
-if command -v php7.4 &> /dev/null; then
-    echo -e "${GREEN}✅ PHP 7.4 installed (legacy support)${NC}"
-    ((PASSED++))
+
+# ============================================
+# SECTION 19.5: PANEL LOGIN, ALERTS (unified backup script v2.4)
+# ============================================
+print_header "19.5. PANEL LOGIN AND ALERTS (backup script v2.4)"
+
+HDATA=/usr/local/hestia/data/users
+LOGIN_ON=""
+for U in $(ls "$HDATA" 2>/dev/null); do
+    R=$(grep -m1 "^ROLE=" "$HDATA/$U/user.conf" 2>/dev/null | cut -d"'" -f2)
+    L=$(grep -m1 "^LOGIN_DISABLED=" "$HDATA/$U/user.conf" 2>/dev/null | cut -d"'" -f2)
+    [ "$R" = "admin" ] && continue
+    [ "$L" = "yes" ] || LOGIN_ON="$LOGIN_ON $U"
+done
+check_result "Non-admin users with panel login on" "0" "$(echo $LOGIN_ON | wc -w | tr -d ' ')" "exact"
+[ -n "$LOGIN_ON" ] && echo -e "${YELLOW}  Fix: v-change-user-config-value <user> LOGIN_DISABLED yes  →$LOGIN_ON${NC}"
+
+if grep -q "LOGIN_DISABLED" /usr/local/hestia/data/packages/default.sh 2>/dev/null; then
+    check_result "Package hook turns panel login off for new users" "yes" "yes" "exact"
 else
-    echo -e "${BLUE}  PHP 7.4 not installed (not required)${NC}"
+    check_result "Package hook turns panel login off for new users" "yes" "no" "exact"
 fi
+
+if [ "$(command -v mail)" = "/usr/local/bin/mail" ] && /usr/local/bin/mail --check > /dev/null 2>&1; then
+    check_result "mail command sends through Brevo" "yes" "yes" "exact"
+else
+    check_result "mail command sends through Brevo" "yes" "no ($(command -v mail || echo missing))" "exact"
+fi
+
+if [ -s /var/log/chkrootkit/log.expected ]; then
+    check_result "chkrootkit baseline set" "yes" "yes" "exact"
+else
+    check_result "chkrootkit baseline set" "yes" "no" "exact"
+fi
+
+# ============================================
+# SECTION 19.6: POST-QUANTUM (Ubuntu 26.04)
+# ============================================
+print_header "19.6. POST-QUANTUM KEY EXCHANGE"
+
+if sshd -T 2>/dev/null | awk '/^kexalgorithms/ {print $2}' | tr ',' '\n' | grep -qx "mlkem768x25519-sha256"; then
+    check_result "sshd offers mlkem768x25519-sha256" "yes" "yes" "exact"
+else
+    check_result "sshd offers mlkem768x25519-sha256" "yes" "no" "exact"
+fi
+PQ_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+PQ_GROUP=$(echo | timeout 10 openssl s_client -connect "$PQ_IP:443" -servername "$(hostname -f)" -groups X25519MLKEM768 2>/dev/null | awk -F': ' '/Negotiated TLS1.3 group/ {print $2}')
+check_result "HTTPS (443) negotiates X25519MLKEM768" "X25519MLKEM768" "${PQ_GROUP:-none}" "exact"
 
 # ============================================
 # SECTION 20: SYSTEM INFORMATION

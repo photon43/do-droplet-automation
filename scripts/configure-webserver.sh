@@ -1,9 +1,14 @@
 #!/bin/bash
 
-# Configure Web Server for Large Database Imports v2.1
+# Configure Web Server for Large Database Imports v2.2
 # Sets PHP, Apache, Nginx, and MySQL timeouts and limits
 # Run after HestiaCP installation
 # Usage: ./configure-webserver.sh
+#
+# v2.2 Changes:
+# - Apache systemd drop-in ProtectHome=no (/etc/systemd/system/apache2.service.d/hestia.conf).
+#   Sury's apache2 package ships ProtectHome=read-only, which stops Apache writing under
+#   /home. HestiaCP adds the same override from 1.10.11; this step is skipped when present.
 #
 # v2.1 Changes:
 # - Makes PHP 8.3 (fleet standard) the server default before tuning.
@@ -34,7 +39,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Web Server Configuration Script v2.1${NC}"
+log_print "${GREEN}  Web Server Configuration Script v2.2${NC}"
 log_print "${GREEN}  (For large database imports)${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
@@ -154,6 +159,20 @@ fi
 
 # Step 3: Configure Apache
 log_print "${YELLOW}[3/6] Configuring Apache...${NC}"
+
+# Sury's apache2 ships ProtectHome=read-only; HestiaCP sites live under /home
+APACHE_DROPIN="/etc/systemd/system/apache2.service.d/hestia.conf"
+if ! grep -qs "^ProtectHome=no" "$APACHE_DROPIN"; then
+    mkdir -p "$(dirname "$APACHE_DROPIN")"
+    printf '[Service]\nProtectHome=no\n' > "$APACHE_DROPIN"
+    systemctl daemon-reload >> "$LOGFILE" 2>&1
+fi
+if [ "$(systemctl show apache2 -p ProtectHome --value)" = "no" ]; then
+    log_print "${GREEN}✓ Apache ProtectHome=no (systemd drop-in)${NC}"
+else
+    log_print "${RED}✗ Apache ProtectHome is not 'no'${NC}"
+    exit 1
+fi
 
 APACHE_CONF="/etc/apache2/apache2.conf"
 
@@ -293,7 +312,7 @@ log_print "           max_execution_time=300s, memory_limit=512M"
 log_print "           max_input_time=300s"
 log_print "  PHP-CLI: upload_max_filesize=512M, post_max_size=512M"
 log_print "           max_execution_time=300s, max_input_time=300s"
-log_print "  Apache:  TimeOut=600s"
+log_print "  Apache:  TimeOut=600s, ProtectHome=no (systemd drop-in)"
 log_print "  Nginx:   proxy_read_timeout=600s, proxy_connect_timeout=600s"
 log_print "           send_timeout=600s"
 log_print "  MySQL:   wait_timeout=28800s (8 hours)"

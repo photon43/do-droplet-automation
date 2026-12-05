@@ -1,9 +1,15 @@
 #!/bin/bash
 
-# DigitalOcean Droplet Security Hardening Script v2.2
+# DigitalOcean Droplet Security Hardening Script v2.3
 # Non-interactive version - no prompts, completely automated
-# Run as root on fresh Ubuntu 22.04 or 24.04 LTS droplet
+# Run as root on a fresh Ubuntu 26.04 LTS droplet, before HestiaCP is installed
 # Usage: ./harden-droplet.sh
+#
+# v2.3 Changes:
+# - Ubuntu 26.04 is the build target (post-quantum SSH and TLS by default)
+# - PASS_MAX_DAYS set to 99999 (no expiry), was 365. This script runs before
+#   HestiaCP, so every Hestia account inherited a 365-day expiry; once hestiaweb
+#   expired, sudo refused it and the panel login returned HTTP 500.
 #
 # v2.2 Changes:
 # - dist-upgrade instead of upgrade, so the newest kernel installs on day one
@@ -37,7 +43,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Droplet Security Hardening Script v2.2${NC}"
+log_print "${GREEN}  Droplet Security Hardening Script v2.3${NC}"
 log_print "${GREEN}  (Non-interactive version)${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
@@ -176,8 +182,9 @@ fi
 # Set minimum password age
 sed -i 's/^PASS_MIN_DAYS.*/PASS_MIN_DAYS   1/' /etc/login.defs
 
-# Set maximum password age
-sed -i 's/^PASS_MAX_DAYS.*/PASS_MAX_DAYS   365/' /etc/login.defs
+# No password expiry (stock Ubuntu value). An expiry here is inherited by
+# hestiaweb and every Hestia account and breaks the panel when it lapses.
+sed -i 's/^PASS_MAX_DAYS.*/PASS_MAX_DAYS   99999/' /etc/login.defs
 
 # Set standard umask (022 required for HestiaCP compatibility)
 # Note: UMASK 027 breaks HestiaCP file manager and causes /web directory permission issues

@@ -1,11 +1,19 @@
 #!/bin/bash
 
-# Unified HestiaCP Backup Automation v2.3
+# Unified HestiaCP Backup Automation v2.4
 # Automated backup and cleanup with S3/Rclone and Brevo email notifications
 # Automatically fixes HestiaCP config to prevent retention issues
 # Installs HestiaCP package hook to auto-fix new users (BACKUPS='10')
 # Run after HestiaCP installation and Rclone configuration
 # Usage: ./unified-hestia-backup-automation-interactive.sh [backup|cleanup]
+#
+# v2.4 Changes:
+# - Package hook also sets LOGIN_DISABLED='yes': new users get no HestiaCP panel login
+#   (no client uses the panel). Undo per user: v-change-user-config-value <user> LOGIN_DISABLED no
+#   An existing hook without that line is replaced.
+# - Setup installs /usr/local/bin/mail, a minimal mail command that sends through Brevo
+#   with this script's key and recipient, so chkrootkit's daily alert (which calls mail)
+#   reaches someone. The mail stack is removed on these servers.
 #
 # v2.3 Changes:
 # - Setup's printed next steps use the script's absolute path (cron cannot run ./)
@@ -126,7 +134,7 @@ install_hestiacp_hook() {
 
   local hook_file="/usr/local/hestia/data/packages/default.sh"
 
-  if [ -f "$hook_file" ]; then
+  if [ -f "$hook_file" ] && grep -q "LOGIN_DISABLED" "$hook_file"; then
     log_print "${GREEN}✓ HestiaCP hook already installed${NC}"
     log_print ""
     return 0
@@ -135,8 +143,9 @@ install_hestiacp_hook() {
   cat > "$hook_file" << 'HOOK_EOF'
 #!/bin/bash
 #
-# HestiaCP Default Package Hook - Fix BACKUPS Quota
-# Automatically sets BACKUPS='10' for new users
+# HestiaCP Default Package Hook
+# Runs from v-add-user after user.conf is written:
+#   BACKUPS='10' (not 1) and LOGIN_DISABLED='yes' (no panel login) for new users
 #
 
 USERNAME=$1
@@ -147,7 +156,8 @@ mkdir -p /var/log/hestia
 
 if [ -f "$USER_CONF" ]; then
     sed -i "s/BACKUPS='1'/BACKUPS='10'/" "$USER_CONF"
-    echo "$(date +%Y-%m-%d_%H:%M:%S) - Fixed BACKUPS='10' for: $USERNAME" >> "$LOG_FILE"
+    sed -i "s/^LOGIN_DISABLED='no'/LOGIN_DISABLED='yes'/" "$USER_CONF"
+    echo "$(date +%Y-%m-%d_%H:%M:%S) - BACKUPS='10', LOGIN_DISABLED='yes' for: $USERNAME" >> "$LOG_FILE"
 fi
 
 exit 0
@@ -157,11 +167,43 @@ HOOK_EOF
 
   if [ -f "$hook_file" ] && [ -x "$hook_file" ]; then
     log_print "${GREEN}✓ HestiaCP hook installed successfully${NC}"
-    log_print "${GREEN}  → New users will automatically get BACKUPS='10'${NC}"
+    log_print "${GREEN}  → New users will automatically get BACKUPS='10' and no panel login${NC}"
   else
     log_print "${RED}✗ Failed to install HestiaCP hook${NC}"
   fi
 
+  log_print ""
+}
+
+# Install /usr/local/bin/mail: sends through Brevo (chkrootkit's daily alert calls mail)
+install_mail_shim() {
+  log_print ""
+  log_print "${YELLOW}Installing mail command (alerts through Brevo)...${NC}"
+  if [ -e /usr/local/bin/mail ] && ! grep -q 'sends through Brevo' /usr/local/bin/mail; then
+    log_print "${RED}✗ /usr/local/bin/mail exists and is not ours; left alone${NC}"
+    return 1
+  fi
+  cat > /usr/local/bin/mail << 'SHIM_EOF'
+#!/bin/bash
+# /usr/local/bin/mail: minimal `mail -s SUBJECT RECIPIENT < body` that sends through Brevo's API,
+# using the backup script's key (/etc/hestia/brevo.key) and recipient (/etc/hestia/backup.conf).
+# The recipient argument is ignored: everything goes to TO_EMAIL. Exits non-zero if Brevo refuses.
+source /etc/hestia/backup.conf 2>/dev/null; K=$(cat /etc/hestia/brevo.key 2>/dev/null)
+[ -n "$K" ] && [ -n "$TO_EMAIL" ] && [ -n "$FROM_EMAIL" ] || { echo "mail: Brevo key or backup.conf missing" >&2; exit 1; }
+[ "$1" = "--check" ] && { echo "mail: ready (to $TO_EMAIL)"; exit 0; }
+[ -e /run/mail-shim.hold ] && { cat > /dev/null; exit 0; }
+S="(no subject)"; while getopts "s:" o; do [ $o = s ] && S=$OPTARG; done
+B=$(cat | head -c 90000)
+J=$(python3 -c 'import json,sys;print(json.dumps({"sender":{"name":"Server alert "+sys.argv[1],"email":sys.argv[2]},"to":[{"email":sys.argv[3]}],"subject":sys.argv[4],"textContent":sys.argv[5] or "(empty)"}))' "$(hostname)" "$FROM_EMAIL" "$TO_EMAIL" "$S" "$B")
+c=$(curl -s -o /tmp/mail-brevo.out -w '%{http_code}' -X POST https://api.brevo.com/v3/smtp/email -H "api-key: $K" -H 'Content-Type: application/json' -H 'accept: application/json' -d "$J")
+[ "$c" = 201 ] || { echo "mail: Brevo returned $c: $(cat /tmp/mail-brevo.out)" >&2; exit 1; }
+SHIM_EOF
+  chmod 755 /usr/local/bin/mail
+  if /usr/local/bin/mail --check > /dev/null 2>&1; then
+    log_print "${GREEN}✓ /usr/local/bin/mail installed (sends to $TO_EMAIL through Brevo)${NC}"
+  else
+    log_print "${RED}✗ /usr/local/bin/mail installed but cannot find the key or config${NC}"
+  fi
   log_print ""
 }
 
@@ -170,7 +212,7 @@ setup_interactive() {
   mkdir -p "/var/log/hestia"
 
   log_print "${GREEN}================================================${NC}"
-  log_print "${GREEN}  HestiaCP Backup Automation Setup v2.3${NC}"
+  log_print "${GREEN}  HestiaCP Backup Automation Setup v2.4${NC}"
   log_print "${GREEN}================================================${NC}"
   log_print ""
 
@@ -205,6 +247,8 @@ EOF
 
   log_print ""
   log_print "${GREEN}✓ Configuration saved securely${NC}"
+
+  install_mail_shim
   log_print ""
   log_print "Setup complete! Next steps:"
   log_print "  1. Disable HestiaCP's built-in backup cron:"
@@ -289,7 +333,7 @@ send_backup_email() {
   local payload=$(cat <<'PAYLOAD'
 {
   "sender": {
-    "name": "Backup Automation v2.3",
+    "name": "Backup Automation v2.4",
     "email": "X_FROM_EMAIL"
   },
   "to": [{
@@ -368,7 +412,7 @@ send_cleanup_email() {
   local payload=$(cat <<'PAYLOAD'
 {
   "sender": {
-    "name": "Backup Cleanup v2.3",
+    "name": "Backup Cleanup v2.4",
     "email": "X_FROM_EMAIL"
   },
   "to": [{
@@ -401,7 +445,7 @@ PAYLOAD
 
 run_backup() {
   log_backup "=========================================="
-  log_backup "Starting automated backup cycle (v2.3)"
+  log_backup "Starting automated backup cycle (v2.4)"
   log_backup "=========================================="
 
   TOTAL_USERS=0
@@ -430,7 +474,7 @@ run_backup() {
 
 run_cleanup() {
   log_cleanup "=========================================="
-  log_cleanup "Starting backup cleanup cycle (v2.3)"
+  log_cleanup "Starting backup cleanup cycle (v2.4)"
   log_cleanup "=========================================="
 
   TOTAL_DELETED=0
