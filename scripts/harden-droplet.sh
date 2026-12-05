@@ -1,9 +1,14 @@
 #!/bin/bash
 
-# DigitalOcean Droplet Security Hardening Script v2.3
+# DigitalOcean Droplet Security Hardening Script v2.4
 # Non-interactive version - no prompts, completely automated
 # Run as root on a fresh Ubuntu 26.04 LTS droplet, before HestiaCP is installed
 # Usage: ./harden-droplet.sh
+#
+# v2.4 Changes:
+# - Writes UMASK 022 to /etc/login.defs when the line is missing. Ubuntu 26.04 ships
+#   login.defs without it, so v2.3's sed changed nothing and the validator failed
+#   (effective umask was already 022 through pam_umask's default).
 #
 # v2.3 Changes:
 # - Ubuntu 26.04 is the build target (post-quantum SSH and TLS by default)
@@ -43,7 +48,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Droplet Security Hardening Script v2.3${NC}"
+log_print "${GREEN}  Droplet Security Hardening Script v2.4${NC}"
 log_print "${GREEN}  (Non-interactive version)${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
@@ -189,6 +194,8 @@ sed -i 's/^PASS_MAX_DAYS.*/PASS_MAX_DAYS   99999/' /etc/login.defs
 # Set standard umask (022 required for HestiaCP compatibility)
 # Note: UMASK 027 breaks HestiaCP file manager and causes /web directory permission issues
 sed -i 's/^UMASK.*/UMASK           022/' /etc/login.defs
+# Ubuntu 26.04's login.defs has no UMASK line (pam_umask falls back to 022); write it explicitly
+grep -q '^UMASK' /etc/login.defs || echo 'UMASK           022' >> /etc/login.defs
 
 log_print "${GREEN}✓ Password policies configured${NC}"
 
