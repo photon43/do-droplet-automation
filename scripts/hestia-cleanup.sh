@@ -1,9 +1,14 @@
 #!/bin/bash
 
-# Post-HestiaCP Cleanup Script v2.0
+# Post-HestiaCP Cleanup Script v2.1
 # Removes unnecessary mail services, Bind and build tools
 # Run as root after HestiaCP installation
 # Usage: ./hestia-cleanup.sh
+#
+# v2.1 Changes:
+# - Bind check accepts a missing DNS_SYSTEM line as empty. HestiaCP installed with
+#   --named no never writes the line, so v2.0 warned "Bind removal may be incomplete"
+#   on a box with no Bind at all.
 #
 # v2.0 Changes:
 # - The runbook now installs HestiaCP without Bind, mail and FTP; the mail/FTP
@@ -73,7 +78,7 @@ log_print() {
 
 # Header
 log_print "${GREEN}================================================${NC}"
-log_print "${GREEN}  Post-HestiaCP Cleanup Script v2.0${NC}"
+log_print "${GREEN}  Post-HestiaCP Cleanup Script v2.1${NC}"
 log_print "${GREEN}================================================${NC}"
 log_print ""
 log_print "Log file: $LOGFILE"
@@ -205,7 +210,7 @@ while DNS_RULE=$($HBIN/v-list-firewall plain | awk -F'\t' '$4=="53" && $6=="DNS"
     $HBIN/v-delete-firewall-rule "$DNS_RULE" >> "$LOGFILE" 2>&1 || break
 done
 $HBIN/v-update-firewall >> "$LOGFILE" 2>&1
-if ! dpkg-query -W -f='${Status}' bind9 2>/dev/null | grep -q 'install ok installed' && grep -q "^DNS_SYSTEM=''" /usr/local/hestia/conf/hestia.conf && [ -z "$($HBIN/v-list-firewall plain | awk -F'\t' '$4=="53" && $6=="DNS"')" ]; then
+if ! dpkg-query -W -f='${Status}' bind9 2>/dev/null | grep -q 'install ok installed' && ! grep -q "^DNS_SYSTEM='..*'" /usr/local/hestia/conf/hestia.conf && [ -z "$($HBIN/v-list-firewall plain | awk -F'\t' '$4=="53" && $6=="DNS"')" ]; then
     log_print "${GREEN}✓ Bind not installed, DNS_SYSTEM cleared, no port-53 firewall rules${NC}"
 else
     log_print "${YELLOW}⚠ Bind removal may be incomplete - verify manually${NC}"
